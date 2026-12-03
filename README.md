@@ -29,6 +29,9 @@ isolated copy, and are evaluated by **the same evaluator** under JDK 17.
 - **Junie CLI** (`curl -fsSL https://junie.jetbrains.com/install.sh | bash`) and a Junie API token
   from <https://junie.jetbrains.com/cli>, exported as `JUNIE_API_KEY`
 - Network access (git clone, Maven Central, Junie)
+- *(readability metric)* the **Scalabrino et al. readability tool** in `tools/readability/`
+  (see [Code readability](#code-readability)); without it runs still work and record
+  `readability_status = tool_missing`
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
@@ -63,6 +66,7 @@ prepare  →  baseline (original, JDK 8)  →  OpenRewrite run → evaluate (JDK
 | `scripts/run_experiment.py` | Main entry point. `--method baseline\|openrewrite\|junie\|all`, `--repetitions N`, `--dry-run`. Runs a baseline automatically if none exists; skips projects with an invalid baseline. Strictly sequential. Asks for confirmation before more than one Junie run (`--yes` to skip). |
 | `scripts/run_openrewrite.py`, `scripts/run_junie.py` | One migration run of a single method (same pipeline as above). |
 | `scripts/evaluate.py` | Re-run the common evaluator on an existing run (`--run results/<p>/<m>/run-NN`) into a new `re-evaluation-<UTC>/` folder. |
+| `scripts/measure_readability.py` | Readability of changed Java files for existing runs (`--run …` or `--all`), e.g. runs made before the tool was installed. Writes `<run>/readability/`; `result.json` stays untouched. |
 | `scripts/summarize.py` | CSV + Markdown summary, Junie vs OpenRewrite side by side, in `results/_summaries/<UTC>/`. |
 | `scripts/lookup_migrationbench.py` | Look up `base_commit` and size data for a MigrationBench repo. |
 
@@ -94,6 +98,7 @@ Then inspect `results/tinify-java/{baseline,openrewrite,junie}/run-01/`.
 | `validation.effective-pom.xml` | effective POM (Java target signal) |
 | `junie-output.json`, `junie-session/` | Junie JSON output and archived session (`events.jsonl`, transcript) |
 | `inputs/` | copy of `experiment.yaml` and the prompt used |
+| `readability/` | `readability.json` (run summary + per-file scores), `files.csv`, raw tool output `scores.tsv`, tool logs, `before/` (base_commit versions of the scored files) |
 
 Working copies stay in `work/<project>/<method>/run-NN/` for inspection. The harness
 never deletes directories; clean up `work/` manually when you no longer need it.
@@ -131,12 +136,14 @@ every success rate and counts them separately.
 **Full migration success** (primary metric):
 
 ```text
-build_success == true AND tests_failed == 0 AND tests_errors == 0 AND java17_verified == true
+build_success == true AND tests_failed == 0 AND tests_errors == 0
+AND java17_verified == true AND tests_weakened == false
 ```
 
-evaluated with JDK 17. **Strict success** also requires
-`tests_total >= baseline_tests_total`, which catches tests that were deleted or
-skipped.
+evaluated with JDK 17. Test files may be adapted to the migration (e.g. Mockito or
+JDK API changes), but must not be weakened (see *Test changes* below).
+**Strict success** additionally requires that no test file was changed at all
+(`test_files_modified == 0`).
 
 **`java17_verified`** needs both signals to agree:
 1. *Configuration*: the effective POM (parents and properties resolved) declares
@@ -231,8 +238,9 @@ src/migration_eval/
   junie.py         Junie CLI runner + session check  openrewrite.py  OpenRewrite runner
   evaluator.py     common evaluator + failure classes java_target.py  Java 17 verification
   pipeline.py      one run end-to-end               results.py   layout, schema, success definition
-  summary.py       aggregation
+  summary.py       aggregation                      readability.py  Scalabrino readability metric
 tests/           unit tests
+tools/           third-party tools, e.g. tools/readability/rsm.jar (git-ignored)
 work/            clones and working copies (git-ignored)
 results/         run results (git-ignored)
 ```
@@ -242,14 +250,88 @@ results/         run results (git-ignored)
 `time_to_success_seconds` is the migration runtime of a run with full success (empty
 otherwise). `llm_cost_usd` is the Junie cost from `llmUsage`; OpenRewrite costs 0.
 
-## Unmodified tests are part of success
+## Test changes
 
-A run only counts as `full_success` if no file under `src/test/` was added, deleted,
-renamed or changed in content (`test_files_modified == 0`, category `tests_modified`
-otherwise). Changes of whitespace / line endings only are ignored
-(`test_files_whitespace_only`). Newly added test classes (new files named
-`*Test`, `*Tests`, `*TestCase`, `*IT`, `Test*` under `src/test/java|kotlin|groovy`) are
-allowed and reported as `test_classes_added`; new test methods inside an existing test
-file, new test resources or helper/config files still count as modifications. Older results are re-checked from their `git.diff`
-when the summary is built. This also rejects test edits that are needed for a
-dependency upgrade (e.g. Mockito imports); `modified_test_files` lists them for review.
+The migration tools may adapt tests, but a run only counts as `full_success` if the
+test suite was **not weakened**. `tests_weakened` is true if, under `src/test/`:
+
+- a file was deleted;
+- a changed file has fewer test-method annotations (`@Test`, `@ParameterizedTest`,
+  `@RepeatedTest`, `@TestFactory`, `@TestTemplate`) or fewer assertion lines
+  (`assert*(`, `verify*(`, `fail(`, `expect*(`) than before — counted on the changed lines
+  of each file separately, so a test removed in one file cannot be offset by one added
+  elsewhere;
+- `@Ignore` / `@Disabled*` was added;
+- or fewer tests ran than in the baseline (`tests_total < baseline_tests_total`).
+
+The reasons are listed in `test_weakening_reasons` (category `tests_weakened` or
+`test_count_reduced`). Changes of whitespace / line endings only are ignored
+(`test_files_whitespace_only`); newly added test classes (`*Test`, `*Tests`,
+`*TestCase`, `*IT`, `Test*` under `src/test/java|kotlin|groovy`) are reported as
+`test_classes_added`. Every other change counts in `test_files_modified` and
+`modified_test_files`; such runs can be `full_success` but not `strict_success`, and
+the list is meant for manual review (e.g. changed expected values in assertions are
+allowed by the rule above). Older results are re-checked from their `git.diff` when
+the summary is built.
+
+## Code readability
+
+Secondary metric (not part of the success definition): readability of the migrated
+code, measured with the model of **Scalabrino, Linares-Vásquez, Oliveto, Poshyvanyk,
+"A Comprehensive Model for Code Readability", J. Softw. Evol. Process 2018**. It
+combines structural (Buse & Weimer, Posnett), visual (Dorn) and textual features. For
+a Java file the tool reports the mean readability of its methods, a score in
+**[0, 1], higher = more readable**.
+
+**Setup** (once; the files are git-ignored):
+
+```bash
+mkdir -p tools/readability && cd tools/readability
+curl -fLO https://dibt.unimol.it/report/readability/files/readability.zip
+unzip readability.zip     # rsm.jar + readability.classifier + README.md
+shasum -a 256 rsm.jar readability.classifier
+# 2df38f4fecaf84806f5600329ff7eea53fad11ed47892c973e6932c189790b92  rsm.jar
+# 5a3ec858d5abc0b28a62070a892f52b58eaacf530ff091b01e579de1c2beab4d  readability.classifier
+```
+
+Configuration: `readability:` in `config/experiment.yaml` (`enabled`, `jar`,
+`classifier`, `java_home` (default: `jdk.baseline_home`; the jar is Java 7 bytecode),
+`jvm_args`, `timeout_minutes`, `include_test_sources`). The SHA-256 of jar and model are
+written to `readability/readability.json` with every measurement.
+
+**What is measured.** After the evaluation, every `.java` file the migration changed
+(from `git.diff`; `src/test/**` excluded by default) is scored. A *modified* file is
+scored twice, in its `base_commit` version (taken with `git archive`, the working copy
+is not touched) and in its migrated version, in a single tool invocation. Added and
+renamed files have no "before" and are reported separately; deleted files are ignored.
+Files without methods get `NaN` from the tool and count as unscored. If the tool stops
+at a file it cannot process, the remaining files are retried one by one
+(`readability_status = partial` if some still fail).
+
+| Field in `result.json` | Meaning |
+|---|---|
+| `readability_status` | `ok`, `partial`, `no_java_changes`, `tool_missing`, `tool_error`, `harness_error`, `disabled` |
+| `readability_files_paired` | modified files with a score before *and* after |
+| `readability_before_mean`, `readability_after_mean` | mean score of the paired files |
+| `readability_delta_mean`, `readability_delta_median` | mean / median of per-file `after − before` (**main readability signal**; > 0 = more readable) |
+| `readability_files_improved`, `readability_files_worsened` | paired files with delta > 0 / < 0 |
+| `readability_added_files`, `readability_added_mean` | new files and their mean score |
+| `readability_files_post_java8_syntax` | changed files using Java 9+ syntax (see caveat) |
+| `readability_delta_mean_java8_syntax_only` | delta mean without those files |
+
+The summary adds per method: runs measured, mean before/after, mean and median of the
+per-run delta (each run weighs equally), the same for full-success runs only, file
+counts improved/worsened, and the Java-8-syntax-only delta.
+
+**Caveats.**
+- The tool parses with Eclipse JDT at language level **JLS8** (2015). Records, switch
+  expressions, text blocks, `instanceof` patterns and sealed types are parsed with
+  error recovery, so scores of such files are less reliable — and those are exactly the
+  constructs a Java 17 migration may introduce. Such files are detected heuristically
+  (`post_java8_syntax` per file) and `readability_delta_mean_java8_syntax_only` is
+  reported as a robustness check.
+- The model was trained on short snippets; class-level scores are its mean over methods.
+- Junie and OpenRewrite change different sets of files, so the comparison is on the
+  files each method touched (paired before/after), not on a common file set.
+- Runs made before the metric existed: `python scripts/measure_readability.py --all`
+  (needs the working copies in `work/`).

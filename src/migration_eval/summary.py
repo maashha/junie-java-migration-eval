@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import METHODS
-from .results import is_full_success, is_strict_success, iter_results, latest_baseline, tests_pass
+from .readability import ensure_readability
+from .results import (is_full_success, is_strict_success, iter_results, latest_baseline, test_count_reduced,
+                      test_failure_category, tests_pass, tests_weakened)
 
 RUN_COLUMNS = [
     "project", "group", "method", "run_id", "base_commit", "model", "reasoning_effort",
@@ -18,8 +20,15 @@ RUN_COLUMNS = [
     "baseline_tests_total", "tests_passed", "tests_failed", "tests_errors", "tests_skipped",
     "java17_verified", "changed_files", "lines_added", "lines_removed", "test_files_changed",
     "test_files_modified", "test_files_added", "test_files_deleted", "test_files_whitespace_only",
-    "test_classes_added", "modified_test_files", "added_test_classes", "full_success", "strict_success", "failure_category",
-    "llm_cost_usd", "time_to_success_seconds", "harness_error", "_path",
+    "test_classes_added", "tests_weakened", "test_weakening_reasons", "modified_test_files",
+    "added_test_classes", "full_success", "strict_success", "failure_category",
+    "llm_cost_usd", "time_to_success_seconds",
+    "readability_status", "readability_java_files_changed", "readability_files_paired",
+    "readability_before_mean", "readability_after_mean", "readability_delta_mean",
+    "readability_delta_median", "readability_files_improved", "readability_files_worsened",
+    "readability_added_files", "readability_added_mean", "readability_files_unscored",
+    "readability_files_post_java8_syntax", "readability_delta_mean_java8_syntax_only",
+    "harness_error", "_path",
 ]
 
 
@@ -35,6 +44,38 @@ def _median(xs: list[float]) -> float | None:
 
 def _mean(xs: list[float]) -> float | None:
     return round(statistics.fmean(xs), 1) if xs else None
+
+
+def _mean4(xs: list[float]) -> float | None:
+    return round(statistics.fmean(xs), 4) if xs else None
+
+
+def readability_stats(runs: list[dict]) -> dict:
+    """Readability across runs: each run contributes its mean over paired changed files."""
+    measured = [r for r in runs if r.get("readability_status") in ("ok", "partial", "no_java_changes")]
+    paired = [r for r in measured if r.get("readability_delta_mean") is not None]
+
+    def vals(key: str, rs: list[dict] = paired) -> list[float]:
+        return [float(r[key]) for r in rs if r.get(key) is not None]
+
+    deltas = vals("readability_delta_mean")
+    return {
+        "readability_runs_measured": len(measured),
+        "readability_runs_with_paired_files": len(paired),
+        "readability_files_paired_total": sum(int(r.get("readability_files_paired") or 0) for r in measured),
+        "readability_before_mean": _mean4(vals("readability_before_mean")),
+        "readability_after_mean": _mean4(vals("readability_after_mean")),
+        "readability_delta_mean": _mean4(deltas),
+        "readability_delta_median": round(statistics.median(deltas), 4) if deltas else None,
+        "readability_delta_mean_java8_syntax_only": _mean4(vals("readability_delta_mean_java8_syntax_only")),
+        "readability_delta_mean_full_success": _mean4(
+            vals("readability_delta_mean", [r for r in paired if is_full_success(r)])),
+        "readability_files_improved_total": sum(int(r.get("readability_files_improved") or 0) for r in measured),
+        "readability_files_worsened_total": sum(int(r.get("readability_files_worsened") or 0) for r in measured),
+        "readability_added_files_mean": _mean4(vals("readability_added_mean", measured)),
+        "readability_files_post_java8_syntax_total": sum(
+            int(r.get("readability_files_post_java8_syntax") or 0) for r in measured),
+    }
 
 
 def method_stats(runs: list[dict], baselines: dict[str, dict | None]) -> dict:
@@ -69,9 +110,8 @@ def method_stats(runs: list[dict], baselines: dict[str, dict | None]) -> dict:
         "java17_verified": cnt(lambda r: bool(r.get("java17_verified"))),
         # recomputed from raw fields; only builds that actually ran the tests count
         "tests_modified": cnt(lambda r: bool(r.get("test_files_modified"))),
-        "test_count_reduced": cnt(lambda r: bool(r.get("build_success"))
-                                  and r.get("baseline_tests_total") is not None
-                                  and (r.get("tests_total") or 0) < r["baseline_tests_total"]),
+        "tests_weakened": cnt(lambda r: bool(r.get("build_success")) and tests_weakened(r)),
+        "test_count_reduced": cnt(lambda r: bool(r.get("build_success")) and test_count_reduced(r)),
         "median_migration_seconds": _median(durations),
         "mean_changed_files": _mean(changed),
         "median_changed_files": _median(changed),
@@ -80,6 +120,7 @@ def method_stats(runs: list[dict], baselines: dict[str, dict | None]) -> dict:
         "llm_cost_usd_total": round(sum(costs), 2),
         "llm_cost_usd_median_per_run": _median(costs) if costs else None,
         "llm_cost_usd_per_full_success": (round(sum(costs) / n_full, 3) if n_full else None),
+        **readability_stats(eligible),
         "failure_categories": dict(sorted(cats.items())),
     }
 
@@ -97,9 +138,14 @@ def summarize(results_dir: Path, out_root: Path | None = None) -> Path:
     for r in runs:
         r["full_success"] = is_full_success(r)       # recomputed from raw fields
         r["strict_success"] = is_strict_success(r)
-        if not r["full_success"] and r.get("failure_category") is None and r.get("test_files_modified"):
-            r["failure_category"] = "tests_modified"
+        r["tests_weakened"] = tests_weakened(r)
+        # Categories of older results are re-derived under the current test-change rule.
+        if r["full_success"]:
+            r["failure_category"] = None
+        elif r.get("failure_category") in (None, "tests_modified"):
+            r["failure_category"] = test_failure_category(r) or r.get("evaluation_failure_category") or "unknown"
         attach_cost_and_time(r)
+        ensure_readability(r)
         by_method[r["method"]].append(r)
     stats = {m: method_stats(by_method.get(m, []), baselines) for m in METHODS}
 
@@ -140,14 +186,21 @@ def summarize(results_dir: Path, out_root: Path | None = None) -> Path:
         md.append(f"| {c} | " + " | ".join(str(stats[m]["failure_categories"].get(c, 0)) for m in METHODS) + " |")
     md += ["", "## Per run", "",
            "| project | method | run | status | build | tests (fail/err/total) | java17 | files | full success | category "
-           "| cost $ | time to success s |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "| cost $ | time to success s | readability before→after (Δ, files) |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in sorted(runs, key=lambda r: (r["project"], r["method"], r["run_id"])):
         md.append(f"| {r['project']} | {r['method']} | {r['run_id']} | {r.get('migration_status')} | "
                   f"{r.get('build_success')} | {r.get('tests_failed')}/{r.get('tests_errors')}/{r.get('tests_total')} | "
                   f"{r.get('java17_verified')} | {r.get('changed_files')} | {r['full_success']} | "
                   f"{r.get('failure_category')} | {r.get('llm_cost_usd')} | "
-                  f"{r['time_to_success_seconds']} |")
+                  f"{r['time_to_success_seconds']} | {_readability_cell(r)} |")
     with (out / "summary.md").open("x", encoding="utf-8") as fh:
         fh.write("\n".join(md) + "\n")
     return out
+
+
+def _readability_cell(r: dict) -> str:
+    if r.get("readability_delta_mean") is None:
+        return str(r.get("readability_status") or "")
+    return (f"{r['readability_before_mean']}→{r['readability_after_mean']} "
+            f"({r['readability_delta_mean']:+}, {r.get('readability_files_paired')})")

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2030" height="420" viewBox="0 0 2030 420">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker></defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<g font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#000">
+<rect x="30" y="166.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="175.0" y="202.7" font-weight="bold" text-anchor="middle">Repository selection</text>
+<text x="175.0" y="232.7" text-anchor="middle">MigrationBench</text>
+<rect x="366" y="166.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="511.0" y="202.7" font-weight="bold" text-anchor="middle">Baseline validation</text>
+<text x="511.0" y="232.7" text-anchor="middle">Java 8</text>
+<rect x="702" y="91.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="847.0" y="142.7" font-weight="bold" text-anchor="middle">Junie</text>
+<rect x="702" y="241.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="847.0" y="292.7" font-weight="bold" text-anchor="middle">OpenRewrite</text>
+<rect x="1038" y="166.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="1183.0" y="202.7" font-weight="bold" text-anchor="middle">Independent verification</text>
+<text x="1183.0" y="232.7" text-anchor="middle">Java 17</text>
+<rect x="1374" y="41.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="1519.0" y="92.7" font-weight="bold" text-anchor="middle">Correctness</text>
+<rect x="1374" y="166.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="1519.0" y="217.7" font-weight="bold" text-anchor="middle">Readability</text>
+<rect x="1374" y="291.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="1519.0" y="342.7" font-weight="bold" text-anchor="middle">Efficiency</text>
+<rect x="1710" y="166.0" width="290" height="88" rx="6" fill="#fff" stroke="#000" stroke-width="2"/>
+<text x="1855.0" y="217.7" font-weight="bold" text-anchor="middle">Comparison</text>
+<path d="M320,210 H363" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M656,210 H679.0 V135 H699" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M656,210 H679.0 V285 H699" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M992,135 H1015.0 V185 H1035" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M992,285 H1015.0 V235 H1035" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M1328,210 H1351.0 V85 H1371" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M1664,85 H1687.0 V210" fill="none" stroke="#000" stroke-width="2"/>
+<path d="M1328,210 H1351.0 V210 H1371" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M1664,210 H1687.0 V210" fill="none" stroke="#000" stroke-width="2"/>
+<path d="M1328,210 H1351.0 V335 H1371" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+<path d="M1664,335 H1687.0 V210" fill="none" stroke="#000" stroke-width="2"/>
+<path d="M1687.0,210 H1707" fill="none" stroke="#000" stroke-width="2" marker-end="url(#a)"/>
+</g>
+</svg>

@@ -7,7 +7,8 @@ Every run:
   4. (migration only) runs the migration tool;
   5. (migration only) stores the git diff against base_commit *before* evaluation;
   6. runs the common evaluator;
-  7. writes metadata.json and result.json.
+  7. (migration only) scores the readability of changed Java files before/after;
+  8. writes metadata.json and result.json.
 
 Failures at any step are recorded in result.json (`harness_error`); nothing is retried.
 """
@@ -21,10 +22,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import METHODS, __version__
-from . import environment, evaluator, git, junie, openrewrite
+from . import environment, evaluator, git, junie, openrewrite, readability
 from .config import ExperimentConfig, Project
 from .process import CommandRunner, utc_now
 from .results import (RESULT_SCHEMA_VERSION, analyse_test_changes, is_full_success, latest_baseline,
+                      test_failure_category,
                       next_run_id, run_dir, write_json)
 
 
@@ -190,6 +192,7 @@ def run_migration(cfg: ExperimentConfig, project: Project, method: str, *, dry_r
         if dry_run:
             evaluator.evaluate(runner, cfg, wdir, rdir, java_home=target_jdk,
                                expected_jdk_major=cfg.target_java, expected_target=cfg.target_java)
+            readability.measure(runner, cfg, wdir, rdir, project.base_commit, [])
             result["dry_run"] = True
             return result
 
@@ -227,6 +230,7 @@ def run_migration(cfg: ExperimentConfig, project: Project, method: str, *, dry_r
         })
         result["full_success"] = is_full_success(result)
         result["failure_category"] = _final_category(result, info.status, ev.failure_category)
+        result.update(_measure_readability(runner, cfg, wdir, rdir, project, diff.files, metadata))
     except KeyboardInterrupt:
         result.update({"failure_category": "interrupted", "full_success": False,
                        "harness_error": "interrupted by user (KeyboardInterrupt)"})
@@ -243,6 +247,20 @@ def run_migration(cfg: ExperimentConfig, project: Project, method: str, *, dry_r
     return result
 
 
+def _measure_readability(runner: CommandRunner, cfg: ExperimentConfig, wdir: Path, rdir: Path,
+                         project: Project, diff_files: list[dict], metadata: dict) -> dict:
+    """Readability is a secondary metric: its failure never turns the run into a harness error."""
+    try:
+        fields, meta = readability.measure(runner, cfg, wdir, rdir, project.base_commit, diff_files)
+        metadata["readability"] = meta
+    except Exception as e:
+        fields = {k: None for k in readability.RESULT_FIELDS}
+        fields.update(readability_status="harness_error", readability_error=f"{type(e).__name__}: {e}")
+        metadata["readability"] = {"traceback": traceback.format_exc()}
+        print(f"!! readability measurement failed: {e}")
+    return fields
+
+
 def _final_category(result: dict, migration_status: str, eval_category: str | None) -> str | None:
     """Precedence: success -> None; migration-level problems; evaluator classification."""
     if result["full_success"]:
@@ -253,8 +271,8 @@ def _final_category(result: dict, migration_status: str, eval_category: str | No
         return "agent_failure"
     if migration_status in ("tool_failure", "unsupported_build_tool", "harness_error"):
         return migration_status
-    if eval_category is None and result.get("test_files_modified"):
-        return "tests_modified"
+    if eval_category is None and test_failure_category(result):
+        return test_failure_category(result)
     return eval_category or "unknown"
 
 
@@ -266,6 +284,7 @@ def _finish(rdir: Path, result: dict, metadata: dict, dry_run: bool) -> None:
     write_json(rdir / "metadata.json", metadata)
     write_json(rdir / "result.json", result)
     keys = ("migration_status", "build_success", "tests_total", "tests_failed", "tests_errors",
-            "java17_verified", "baseline_valid", "full_success", "failure_category")
+            "java17_verified", "baseline_valid", "full_success", "failure_category",
+            "readability_status", "readability_delta_mean")
     print("    " + ", ".join(f"{k}={result[k]}" for k in keys if k in result))
     print(f"    -> {rdir}/result.json")

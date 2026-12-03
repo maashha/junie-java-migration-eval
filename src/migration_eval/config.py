@@ -63,6 +63,18 @@ class MavenConfig:
 
 
 @dataclass(frozen=True)
+class ReadabilityConfig:
+    """Scalabrino et al. readability model (rsm.jar, JSEP 2018)."""
+    enabled: bool
+    jar: Path
+    classifier: Path
+    java_home: str | None          # None -> baseline JDK (the tool is built for Java 7/8)
+    jvm_args: tuple[str, ...]
+    timeout_minutes: float
+    include_test_sources: bool
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     name: str
     repetitions: int
@@ -79,6 +91,7 @@ class ExperimentConfig:
     junie: JunieConfig
     openrewrite: OpenRewriteConfig
     diff_exclude: tuple[str, ...]
+    readability: ReadabilityConfig | None = None
     unresolved_env: tuple[str, ...] = field(default_factory=tuple)
 
     def migration_timeout_seconds(self, project: Project) -> float:
@@ -173,6 +186,7 @@ def load_experiment(path: Path | None = None, root: Path = REPO_ROOT) -> Experim
             recipe=str(_get(raw, "openrewrite.recipe", where=w)),
         ),
         diff_exclude=tuple(_get(raw, "evaluation.diff_exclude", ["**/target/**"], where=w)),
+        readability=_load_readability(raw, root, unresolved, w),
         unresolved_env=tuple(sorted(set(unresolved))),
     )
     if cfg.repetitions < 1:
@@ -180,6 +194,23 @@ def load_experiment(path: Path | None = None, root: Path = REPO_ROOT) -> Experim
     if not cfg.prompt_file.is_file():
         raise ConfigError(f"{w}: prompt file not found: {cfg.prompt_file}")
     return cfg
+
+
+def _load_readability(raw: dict, root: Path, unresolved: list[str], w: str) -> ReadabilityConfig:
+    jvm_args = _get(raw, "readability.jvm_args", ["-Xmx2g"], where=w) or []
+    if not isinstance(jvm_args, list) or not all(isinstance(a, str) for a in jvm_args):
+        raise ConfigError(f"{w}: readability.jvm_args must be a list of strings")
+    java_home = _get(raw, "readability.java_home", None, where=w)
+    return ReadabilityConfig(
+        enabled=bool(_get(raw, "readability.enabled", True, where=w)),
+        jar=_resolve_path(str(_get(raw, "readability.jar", "tools/readability/rsm.jar", where=w)), root),
+        classifier=_resolve_path(str(_get(raw, "readability.classifier",
+                                          "tools/readability/readability.classifier", where=w)), root),
+        java_home=_expand(java_home, unresolved) if java_home else None,
+        jvm_args=tuple(jvm_args),
+        timeout_minutes=float(_get(raw, "readability.timeout_minutes", 30, where=w)),
+        include_test_sources=bool(_get(raw, "readability.include_test_sources", False, where=w)),
+    )
 
 
 def load_projects(path: Path | None = None, root: Path = REPO_ROOT) -> list[Project]:

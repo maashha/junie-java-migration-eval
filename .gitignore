@@ -22,3 +22,6 @@ config/*.local.yaml
 .idea/
 .vscode/
 .DS_Store
+
+# Third-party tools downloaded locally (e.g. tools/readability/rsm.jar, ~86 MB)
+tools/*

@@ -40,3 +40,16 @@ openrewrite:
 
 evaluation:
   diff_exclude: ["**/target/**"]
+
+# Code readability of the migrated code: Scalabrino et al., "A Comprehensive Model for
+# Code Readability" (JSEP 2018), tool from https://dibt.unimol.it/report/readability/
+# (rsm.jar + readability.classifier, see README). Changed .java files are scored before
+# (base_commit) and after the migration; score in [0, 1], higher = more readable.
+readability:
+  enabled: true
+  jar: tools/readability/rsm.jar
+  classifier: tools/readability/readability.classifier
+  java_home: null              # null -> jdk.baseline_home (the tool targets Java 7/8)
+  jvm_args: ["-Xmx2g"]
+  timeout_minutes: 30
+  include_test_sources: false  # score src/test/** files too

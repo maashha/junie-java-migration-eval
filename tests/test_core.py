@@ -194,11 +194,15 @@ def test_classification(line, category):
 
 def test_success_definitions():
     ok = {"build_success": True, "tests_failed": 0, "tests_errors": 0, "java17_verified": True,
-          "tests_total": 10, "baseline_tests_total": 12, "test_files_modified": 0}
-    assert is_full_success(ok) and not is_strict_success(ok)
+          "tests_total": 12, "baseline_tests_total": 12, "test_files_modified": 0,
+          "test_weakening_reasons": []}
+    assert is_full_success(ok) and is_strict_success(ok)
     assert not is_full_success({**ok, "java17_verified": False})
     assert not is_full_success({**ok, "tests_errors": 1})
-    assert is_strict_success({**ok, "tests_total": 12})
+    assert not is_full_success({**ok, "tests_total": 10})            # fewer tests = weakened
+    adapted = {**ok, "test_files_modified": 3}
+    assert is_full_success(adapted) and not is_strict_success(adapted)
+    assert not is_full_success({**adapted, "test_weakening_reasons": ["X.java: deleted"]})
 
 
 # ---------------------------------------------------------------- git isolation + diff
@@ -247,7 +251,8 @@ def test_checkout_isolation_and_diff(tmp_path):
 
 def test_attach_cost_and_time(tmp_path):
     from migration_eval.summary import attach_cost_and_time
-    ok = {"method": "junie", "_path": str(tmp_path), "test_files_modified": 0, "build_success": True,
+    ok = {"method": "junie", "_path": str(tmp_path), "test_files_modified": 0, "test_weakening_reasons": [],
+          "build_success": True,
           "tests_failed": 0, "tests_errors": 0, "java17_verified": True,
           "migration_duration_seconds": 100.0, "llm_cost_usd": 0.2}
     attach_cost_and_time(ok)
@@ -274,11 +279,31 @@ def test_analyse_test_changes_ignores_line_endings_only():
     assert r["modified_test_files"] == ["src/test/B.java", "src/test/C.java"]
 
 
-def test_full_success_requires_unmodified_tests():
+def test_adapted_tests_are_allowed_weakened_tests_are_not():
+    from migration_eval.results import analyse_test_changes
+    f = "diff --git a/src/test/java/a/{0}.java b/src/test/java/a/{0}.java\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n"
+    adapted = (f.format("Mig") + "-import org.mockito.runners.MockitoJUnitRunner;\n"
+               "+import org.mockito.junit.MockitoJUnitRunner;\n"
+               "-    assertEquals(\"3.4.2\", v);\n+    assertEquals(\"3.9.16\", v);\n")
+    r = analyse_test_changes(adapted)
+    assert r["test_files_modified"] == 1 and r["test_weakening_reasons"] == []
+    weakened = (f.format("Rm") + "-  @Test\n-  public void a() { assertTrue(x); }\n"
+                + f.format("Off") + "+  @Ignore\n"
+                + f.format("Less") + "-    verify(m).run();\n-    assertThat(x).isTrue();\n+    assertThat(x).isTrue();\n"
+                + "diff --git a/src/test/java/a/GoneTest.java b/src/test/java/a/GoneTest.java\ndeleted file mode 100644\n")
+    reasons = analyse_test_changes(weakened)["test_weakening_reasons"]
+    assert reasons == ["src/test/java/a/Rm.java: @Test methods -1", "src/test/java/a/Rm.java: assertion lines -1",
+                       "src/test/java/a/Off.java: @Ignore/@Disabled +1",
+                       "src/test/java/a/Less.java: assertion lines -1", "src/test/java/a/GoneTest.java: deleted"]
+
+
+def test_old_results_are_rechecked_from_diff(tmp_path):
     from migration_eval.results import is_full_success
-    base = {"build_success": True, "tests_failed": 0, "tests_errors": 0, "java17_verified": True}
-    assert is_full_success({**base, "test_files_modified": 0})
-    assert not is_full_success({**base, "test_files_modified": 1})
+    (tmp_path / "git.diff").write_text(
+        "diff --git a/src/test/A.java b/src/test/A.java\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-  assertTrue(a);\n")
+    old = {"_path": str(tmp_path), "build_success": True, "tests_failed": 0, "tests_errors": 0,
+           "java17_verified": True, "test_files_modified": 1}
+    assert not is_full_success(old) and old["test_weakening_reasons"]
 
 
 def test_new_test_class_is_allowed_but_new_resource_is_not():
@@ -292,3 +317,124 @@ def test_new_test_class_is_allowed_but_new_resource_is_not():
     r = analyse_test_changes(diff)
     assert r["test_classes_added"] == 1 and r["test_files_modified"] == 1
     assert r["modified_test_files"] == ["src/test/resources/junit-platform.properties"]
+
+
+# ---------------------------------------------------------------- readability
+
+def test_readability_parse_and_select():
+    from migration_eval.readability import parse_scores, select_files
+    tsv = "file\treadability\n/a/A.java\t0.8123\n/a/I.java\tNaN\nnoise line\n/a/B.java\tx\n"
+    assert parse_scores(tsv) == {"/a/A.java": 0.8123, "/a/I.java": None}
+    files = [{"path": "src/main/java/A.java", "status": "M"}, {"path": "src/main/java/N.java", "status": "A"},
+             {"path": "src/main/java/R.java", "status": "R087"}, {"path": "src/main/java/D.java", "status": "D"},
+             {"path": "src/test/java/ATest.java", "status": "M"}, {"path": "pom.xml", "status": "M"}]
+    assert select_files(files) == (["src/main/java/A.java"], ["src/main/java/N.java", "src/main/java/R.java"])
+    assert select_files(files, include_tests=True)[0] == ["src/main/java/A.java", "src/test/java/ATest.java"]
+
+
+def test_readability_post_java8_syntax_detection():
+    from migration_eval.readability import detect_post_java8_syntax
+    java17 = ('public record P(int x) {}\nString s = switch (k) {\n  case 1 -> "a";\n  default -> "b";\n};\n'
+              'if (o instanceof String str) {}\nString t = """\n  x\n  """;\n')
+    assert set(detect_post_java8_syntax(java17)) == {"record", "switch_arrow", "instanceof_pattern", "text_block"}
+    java8 = ("list.forEach(x -> foo(x));\nif (o instanceof String) {}\nint record = 1;\n"
+             "switch (k) { case 1: break; }\n")
+    assert detect_post_java8_syntax(java8) == []
+
+
+def test_readability_aggregate():
+    from migration_eval.readability import aggregate
+    rows = [{"kind": "modified", "before": 0.5, "after": 0.7, "post_java8_syntax": []},
+            {"kind": "modified", "before": 0.6, "after": 0.4, "post_java8_syntax": ["record"]},
+            {"kind": "modified", "before": None, "after": 0.9, "post_java8_syntax": []},
+            {"kind": "added", "before": None, "after": 0.3, "post_java8_syntax": []}]
+    a = aggregate(rows)
+    assert a["readability_files_paired"] == 2 and a["readability_delta_mean"] == 0.0
+    assert a["readability_files_improved"] == 1 and a["readability_files_worsened"] == 1
+    assert a["readability_delta_mean_java8_syntax_only"] == 0.2
+    assert a["readability_added_mean"] == 0.3 and a["readability_files_unscored"] == 1
+    assert a["readability_files_post_java8_syntax"] == 1
+
+
+FAKE_RSM = r'''#!{python}
+# Mimics rsm.jar's CLI: score = 1/lines; NaN for interfaces; stops (exit 1) at a file containing BOOM.
+import sys
+args = sys.argv[1:]
+out = next(a.split("=", 1)[1] for a in args if a.startswith("--outputFile="))
+files = open(next(a.split("=", 1)[1] for a in args if a.startswith("--inputFile="))).read().split()
+with open(out, "x") as fh:
+    fh.write("file\treadability\n")
+    for f in files:
+        text = open(f).read()
+        if "BOOM" in text:
+            sys.exit(1)
+        fh.write(f + "\t" + ("NaN" if "interface" in text else str(1 / len(text.splitlines()))) + "\n")
+'''
+
+
+def test_readability_measure_end_to_end(tmp_path):
+    import sys
+    from dataclasses import replace
+    from migration_eval import readability
+    from migration_eval.config import ReadabilityConfig
+    from migration_eval.results import load_json
+
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "bin" / "java").write_text(FAKE_RSM.replace("{python}", sys.executable))
+    (jdk / "bin" / "java").chmod(0o755)
+    tool = tmp_path / "tool"
+    tool.mkdir()
+    (tool / "rsm.jar").write_bytes(b"jar")
+    (tool / "readability.classifier").write_bytes(b"model")
+    cfg = replace(load_experiment(ROOT / "config" / "experiment.yaml", ROOT),
+                  readability=ReadabilityConfig(True, tool / "rsm.jar", tool / "readability.classifier",
+                                                str(jdk), (), 1, False))
+
+    repo = tmp_path / "repo"
+    src = repo / "src" / "main" / "java"
+    src.mkdir(parents=True)
+    _sh("git", "init", "-q", cwd=repo)
+    _sh("git", "config", "user.email", "t@t", cwd=repo)
+    _sh("git", "config", "user.name", "t", cwd=repo)
+    (src / "A.java").write_text("class A {\n}\n")                    # 2 lines -> 0.5
+    (src / "B.java").write_text("class B {\n\n\n}\n")                # 4 lines -> 0.25
+    (src / "I.java").write_text("interface I {}\n")
+    _sh("git", "add", ".", cwd=repo)
+    _sh("git", "commit", "-qm", "init", cwd=repo)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    (src / "A.java").write_text("class A {}\n")                      # 1 line -> 1.0 (delta +0.5)
+    (src / "B.java").write_text("record B(int x) {\n\n\n\n}\n")      # 5 lines -> 0.2 (delta -0.05)
+    (src / "I.java").write_text("interface I { int X = 1; }\n")
+    (src / "N.java").write_text("// BOOM\nclass N {}\n")
+
+    rdir = tmp_path / "run"
+    rdir.mkdir()
+    files = [{"path": f"src/main/java/{n}.java", "status": s} for n, s in (("A", "M"), ("B", "M"), ("I", "M"), ("N", "A"))]
+    fields, meta = readability.measure(CommandRunner(echo=False), cfg, repo, rdir, sha, files)
+    assert fields["readability_status"] == "partial"                 # N.java could not be scored
+    assert fields["readability_files_paired"] == 2
+    assert fields["readability_before_mean"] == 0.375 and fields["readability_after_mean"] == 0.6
+    assert fields["readability_delta_mean"] == 0.225
+    assert fields["readability_delta_mean_java8_syntax_only"] == 0.5  # B.java uses a record
+    assert fields["readability_files_unscored"] == 2                  # I.java (NaN) and N.java
+    saved = load_json(rdir / "readability" / "readability.json")
+    assert {f["path"]: f["delta"] for f in saved["files"]}["src/main/java/A.java"] == 0.5
+    assert (rdir / "readability" / "before" / "src/main/java/A.java").read_text() == "class A {\n}\n"
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True,
+                          text=True).stdout.count("src/") >= 1          # working copy left as is
+    with pytest.raises(FileExistsError):
+        readability.measure(CommandRunner(echo=False), cfg, repo, rdir, sha, files)
+
+    # summary picks the values up from readability.json for results that lack them
+    r = readability.ensure_readability({"_path": str(rdir)})
+    assert r["readability_delta_mean"] == 0.225
+
+
+def test_readability_tool_missing_is_recorded(tmp_path):
+    from dataclasses import replace
+    from migration_eval import readability
+    cfg = load_experiment(ROOT / "config" / "experiment.yaml", ROOT)
+    cfg = replace(cfg, readability=replace(cfg.readability, jar=tmp_path / "nope.jar"))
+    fields, _ = readability.measure(CommandRunner(echo=False), cfg, tmp_path, tmp_path, "0" * 40, [])
+    assert fields["readability_status"] == "tool_missing" and "nope.jar" in fields["readability_error"]
